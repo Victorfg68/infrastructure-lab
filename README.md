@@ -1,6 +1,6 @@
 # Infrastructure Lab
 
-Laboratorio personal de administración de sistemas e infraestructura IT, desarrollado en entornos virtualizados y orientado al aprendizaje práctico, la resolución de incidencias y la evolución hacia tecnologías de automatización, DevOps y Cloud.
+Laboratorio personal (en construcción) de administración de sistemas e infraestructura IT, desarrollado en entornos virtualizados y orientado al aprendizaje práctico, la resolución de incidencias y la evolución hacia tecnologías de automatización, DevOps y Cloud.
 
 ## Objetivo
 
