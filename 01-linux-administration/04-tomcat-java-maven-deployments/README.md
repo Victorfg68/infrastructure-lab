@@ -1216,3 +1216,280 @@ El segundo archivo corresponde a una plantilla de servicio que permite gestionar
 - Integración de Tomcat con systemd.
 - Interpretación de `EnvironmentFile`, `ExecStart`, `User` y `SuccessExitStatus`.
 - Identificación de la estructura de instalación de Tomcat en Rocky Linux mediante RPM.
+
+## 45. Comandos RPM útiles para administrar Tomcat
+
+Durante la práctica se utilizaron diferentes opciones de `rpm` para consultar información sobre el paquete de Tomcat y los archivos instalados.
+
+### Consultar la versión instalada
+
+```bash
+rpm -q tomcat
+```
+
+Permite comprobar si el paquete está instalado y consultar su versión.
+
+### Consultar los archivos instalados
+
+```bash
+rpm -ql tomcat
+```
+
+Muestra los archivos y directorios instalados por el paquete RPM.
+
+### Consultar información del paquete
+
+```bash
+rpm -qi tomcat
+```
+
+Permite obtener información detallada del paquete, como versión, arquitectura, descripción y fecha de instalación.
+
+### Averiguar a qué paquete pertenece un archivo
+
+```bash
+rpm -qf /ruta/al/archivo
+```
+
+Permite identificar qué paquete RPM instaló un archivo concreto.
+
+Este comando resulta especialmente útil cuando se necesita averiguar el origen de un archivo de configuración, un ejecutable o una biblioteca del sistema.
+
+## 46. Gestión de instancias de Tomcat
+
+Durante la revisión de los archivos instalados se identificó la siguiente unidad de systemd:
+
+```text
+/usr/lib/systemd/system/tomcat@.service
+```
+
+Se trata de una plantilla de servicio que permite gestionar instancias independientes de Tomcat mediante unidades parametrizadas.
+
+Por ejemplo:
+
+```text
+tomcat@dev.service
+tomcat@pre.service
+tomcat@pro.service
+```
+
+Cada instancia puede disponer de su propio `CATALINA_BASE`, permitiendo separar configuraciones, aplicaciones, logs y directorios de trabajo.
+
+Esta arquitectura puede utilizarse para mantener diferentes entornos dentro de una misma instalación de Tomcat.
+
+En nuestro laboratorio todavía utilizamos una única instancia, pero se estudió cómo podría organizarse una infraestructura con varios entornos.
+
+## 47. Flujo de desarrollo y despliegue
+
+A partir de las prácticas realizadas con Java, Maven y Tomcat, se identificó el flujo básico de construcción y despliegue de una aplicación web.
+
+El proceso realizado manualmente en el laboratorio fue:
+
+```text
+Código fuente
+      ↓
+Proyecto Maven
+      ↓
+mvn package
+      ↓
+empresa-web.war
+      ↓
+/var/lib/tomcat/webapps/
+      ↓
+Tomcat detecta el WAR
+      ↓
+Undeploy / Deploy
+      ↓
+Aplicación disponible
+```
+
+Este procedimiento reproduce de forma simplificada algunas de las etapas habituales en los procesos de despliegue de aplicaciones empresariales.
+
+### Evolución hacia CI/CD
+
+En entornos profesionales, este proceso puede automatizarse mediante herramientas de integración y entrega continua.
+
+Un flujo habitual puede incluir:
+
+```text
+Desarrollador
+      ↓
+Git
+      ↓
+Jenkins / CI
+      ↓
+Maven
+      ↓
+Generación del WAR
+      ↓
+Despliegue
+      ↓
+DEV / PRE / PRO
+```
+
+En estos procesos pueden existir etapas de validación y aprobación manual antes de promover una aplicación al siguiente entorno.
+
+Este flujo queda identificado como objetivo de aprendizaje para futuras prácticas de automatización y CI/CD.
+
+## 48. Separación de entornos: DEV, PRE y PRO
+
+Se estudiaron los conceptos de separación de entornos utilizados habitualmente en el ciclo de vida de las aplicaciones.
+
+Una organización puede disponer de diferentes entornos:
+
+### DEV (Desarrollo)
+
+Utilizado para desarrollar aplicaciones, realizar pruebas iniciales y validar cambios.
+
+### PRE (Preproducción)
+
+Entorno destinado a realizar pruebas y validaciones en condiciones similares a producción.
+
+### PRO (Producción)
+
+Entorno donde se ejecutan las aplicaciones utilizadas por los usuarios finales.
+
+El flujo habitual de promoción puede representarse así:
+
+```text
+DEV
+  ↓
+PRE
+  ↓
+PRO
+```
+
+En organizaciones grandes pueden existir diferentes pipelines o varias etapas dentro de un mismo pipeline.
+
+La promoción entre entornos puede incluir validaciones técnicas y aprobaciones antes de continuar con el despliegue.
+
+## 49. Arquitectura web con base de datos
+
+También se estudió cómo una aplicación web puede incorporar una base de datos como parte de su arquitectura.
+
+Una arquitectura básica puede organizarse de la siguiente manera:
+
+```text
+Cliente
+   |
+   v
+Apache
+   |
+   v
+Tomcat
+   |
+   v
+Aplicación
+   |
+   v
+MySQL
+```
+
+En esta estructura:
+
+- Apache recibe las peticiones HTTP.
+- Tomcat ejecuta la aplicación Java.
+- La aplicación utiliza MySQL para almacenar y consultar información.
+
+### Separación de la infraestructura
+
+En entornos empresariales, la base de datos no tiene por qué estar instalada en el mismo servidor que Apache o Tomcat.
+
+Una arquitectura con infraestructura separada podría organizarse así:
+
+```text
+              +----------+
+              |  Apache  |
+              +----------+
+                   |
+                   v
+              +----------+
+Cliente ----> |  Tomcat  |
+              +----------+
+                   |
+                   v
+              +----------+
+              | Servidor |
+              |    BD    |
+              |  MySQL   |
+              +----------+
+```
+
+La separación de los componentes permite organizar la infraestructura teniendo en cuenta diferentes necesidades:
+
+- Rendimiento.
+- Seguridad.
+- Disponibilidad.
+- Escalabilidad.
+- Administración.
+- Copias de seguridad.
+
+La integración de MySQL con la aplicación será objeto de una práctica posterior.
+
+## 50. Próximos objetivos: integración de Apache y Tomcat
+
+Una vez trabajados individualmente los principales componentes, el siguiente objetivo será integrarlos en una arquitectura web completa.
+
+La arquitectura prevista es:
+
+```text
+              Cliente
+                 |
+                 | HTTP
+                 v
+          +-------------+
+          |   Apache    |
+          |     :80     |
+          +------+------+
+                 |
+           Reverse Proxy
+                 |
+                 v
+          +-------------+
+          |   Tomcat    |
+          |    :8080    |
+          +------+------+
+                 |
+                 v
+          empresa-web.war
+                 |
+                 v
+             Aplicación
+```
+
+Posteriormente se ampliará la arquitectura incorporando una base de datos:
+
+```text
+Apache
+   |
+   v
+Tomcat
+   |
+   v
+Aplicación
+   |
+   v
+MySQL
+```
+
+Y se trabajará en la automatización del proceso de construcción y despliegue:
+
+```text
+Git
+  ↓
+Jenkins
+  ↓
+Maven
+  ↓
+WAR
+  ↓
+Tomcat
+```
+
+## 51. Continuidad del aprendizaje
+
+Tomcat, Apache y Maven no se consideran tecnologías cuyo aprendizaje haya finalizado con estas prácticas.
+
+Se volverán a utilizar en ejercicios posteriores de integración, configuración, despliegue y resolución de incidencias (troubleshooting).
+
+El objetivo es consolidar los conocimientos adquiridos mediante escenarios prácticos cada vez más completos, incorporando progresivamente nuevas tecnologías y procedimientos habituales en entornos de administración de sistemas y middleware.
