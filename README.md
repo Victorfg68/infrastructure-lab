@@ -34,7 +34,6 @@ La documentación recoge los comandos utilizados, las tareas realizadas, los con
 
 Los ejercicios están orientados a desarrollar habilidades prácticas de administración, configuración, mantenimiento, seguridad, diagnóstico y resolución de incidencias en sistemas y servicios de infraestructura.
 
-Este laboratorio tiene una finalidad formativa y experimental. Las configuraciones y procedimientos documentados no deben interpretarse como intervenciones realizadas en entornos productivos de clientes.
 
 ## Áreas de trabajo
 
