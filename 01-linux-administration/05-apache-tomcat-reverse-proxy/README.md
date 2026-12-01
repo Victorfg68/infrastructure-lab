@@ -662,3 +662,475 @@ Tomcat continúa ejecutando la aplicación Java, mientras Apache actúa como pun
 - Comprobación experimental de redirecciones HTTP mediante `curl`.
 - Diferencias entre Access Log y Error Log.
 - Identificación de respuestas generadas por el backend frente a errores internos del proxy.
+
+## 16. Consulta del journal de Tomcat
+
+Para consultar los mensajes del servicio Tomcat gestionados por systemd:
+
+```bash
+sudo journalctl -u tomcat -f
+```
+
+El journal de systemd no equivale automáticamente al Access Log HTTP de Tomcat.
+
+Puede mostrar:
+
+- Eventos de arranque y parada del servicio.
+- Errores durante la ejecución.
+- Mensajes generados por el proceso.
+- Mensajes de Tomcat enviados a `stdout` o `stderr`.
+
+No necesariamente aparece una línea por cada petición HTTP recibida. Para consultar las peticiones HTTP es necesario revisar el mecanismo de registro de accesos configurado en Tomcat, si está habilitado.
+
+## 17. Troubleshooting por capas
+
+Ante una incidencia en una aplicación publicada mediante Apache y Tomcat, es importante realizar un diagnóstico progresivo, comprobando cada componente de la arquitectura.
+
+Flujo de comunicación:
+
+```text
+Cliente
+   |
+   v
+Apache
+   |
+   v
+Reverse Proxy
+   |
+   v
+Conectividad
+   |
+   v
+Tomcat
+   |
+   v
+Aplicación
+   |
+   v
+Base de datos / dependencias
+```
+
+### Comprobaciones realizadas
+
+**1. Estado de Apache**
+
+```bash
+systemctl status httpd
+```
+
+**2. Estado de Tomcat**
+
+```bash
+systemctl status tomcat
+```
+
+**3. Comprobación de puertos**
+
+```bash
+ss -lntp | grep -E ':80|:8080'
+```
+
+**4. Acceso directo a Tomcat**
+
+```bash
+curl -i http://localhost:8080/empresa-web/
+```
+
+**5. Acceso a través de Apache**
+
+```bash
+curl -i http://webapp.local/empresa-web/
+```
+
+**6. Logs de Apache**
+
+```bash
+sudo tail -f /var/log/httpd/webapp_access.log
+sudo tail -f /var/log/httpd/webapp_error.log
+```
+
+**7. Journal de Tomcat**
+
+```bash
+sudo journalctl -u tomcat -f
+```
+
+**8. Eventos de SELinux**
+
+```bash
+sudo ausearch -m avc -ts recent
+```
+
+### Metodología de diagnóstico
+
+La idea es aislar progresivamente el origen del problema:
+
+- Si Apache no está activo, comprobar su servicio y configuración.
+- Si Tomcat no está activo, revisar el servicio y sus mensajes.
+- Si Tomcat responde directamente, pero Apache no consigue acceder, investigar el reverse proxy, la conectividad y SELinux.
+- Si ambos servidores responden, pero la aplicación falla, continuar el diagnóstico en Tomcat, la aplicación y sus dependencias.
+
+Este enfoque evita centrarse únicamente en el componente donde aparece el error y ayuda a localizar la capa que realmente está fallando.
+
+## 18. Simulacro de Tomcat caído
+
+Se realizó una prueba controlada para comprobar el comportamiento de Apache cuando el backend Tomcat deja de estar disponible.
+
+### 1. Detener Tomcat
+
+```bash
+sudo systemctl stop tomcat
+```
+
+Apache continuó funcionando, pero al intentar acceder a la aplicación a través del reverse proxy:
+
+```bash
+curl -i http://webapp.local/empresa-web/
+```
+
+se obtuvo:
+
+```http
+HTTP/1.1 503 Service Unavailable
+```
+
+### 2. Comprobar el Access Log de Apache
+
+El registro de accesos mostró:
+
+```text
+"GET /empresa-web/ HTTP/1.1" 503 299
+```
+
+Apache seguía atendiendo las peticiones, pero no podía establecer la conexión con el backend Tomcat.
+
+### 3. Recuperar Tomcat
+
+```bash
+sudo systemctl start tomcat
+```
+
+Tras iniciar nuevamente el servicio, se repitió la petición:
+
+```bash
+curl -i http://webapp.local/empresa-web/
+```
+
+La respuesta volvió a ser:
+
+```http
+HTTP/1.1 200
+```
+
+El Access Log reflejó la recuperación:
+
+| Situación | Respuesta |
+|---|---:|
+| Tomcat detenido | 503 |
+| Tomcat recuperado | 200 |
+
+### Conclusión
+
+Un error `503 Service Unavailable` recibido a través de un reverse proxy puede indicar que Apache no consigue comunicarse con el backend.
+
+No significa necesariamente que la aplicación esté fallando internamente. Es necesario comprobar la conectividad entre componentes y revisar los registros de ambos servidores.
+
+## 19. Apache y Tomcat en la misma máquina
+
+En el laboratorio actual, ambos servicios se ejecutan sobre la misma máquina Rocky Linux.
+
+```text
++-----------------------------+
+|         Rocky Linux         |
+|                             |
+|       Apache :80            |
+|           |                 |
+|           | ProxyPass       |
+|           v                 |
+|       Tomcat :8080          |
+|           |                 |
+|           v                 |
+|      empresa-web.war        |
+|                             |
++-----------------------------+
+```
+
+Por este motivo, el backend configurado en Apache utiliza:
+
+```text
+http://localhost:8080
+```
+
+### Arquitectura con servidores separados
+
+En un entorno real, Apache y Tomcat también pueden estar instalados en máquinas diferentes y comunicarse mediante una red interna.
+
+```text
+Servidor Apache
+       |
+       | Red interna
+       |
+       v
+Servidor Tomcat
+```
+
+En ese escenario, `ProxyPass` podría apuntar a una dirección IP o, preferiblemente, a un nombre DNS interno:
+
+```apache
+ProxyPass /empresa/ http://tomcat-prod-01:8080/empresa/
+```
+
+Esto permite separar las responsabilidades y desplegar cada componente en su propio servidor.
+
+## 20. Tomcat directamente con HTTPS
+
+Tomcat puede configurarse para utilizar directamente HTTPS mediante un conector TLS y un certificado digital.
+
+Una arquitectura posible sería:
+
+```text
+Cliente
+   |
+   | HTTPS :443
+   v
+Tomcat :443
+   |
+   v
+empresa.war
+```
+
+En este escenario, Tomcat recibe directamente las conexiones HTTPS, sin necesidad de Apache delante.
+
+### Arquitectura con terminación TLS en Apache
+
+Otra configuración habitual consiste en utilizar Apache como punto de entrada HTTPS y mantener la comunicación interna con Tomcat mediante HTTP:
+
+```text
+Cliente
+   |
+   | HTTPS :443
+   v
+Apache :443
+   |
+   | HTTP interno
+   v
+Tomcat :8080
+```
+
+En esta arquitectura Apache realiza la **terminación TLS**: recibe las conexiones cifradas de los clientes y gestiona el certificado, mientras que la comunicación con Tomcat se realiza mediante HTTP dentro de la red interna.
+
+La elección depende de los requisitos de seguridad y de la arquitectura de cada entorno.
+
+## 21. Forward Proxy vs Reverse Proxy
+
+Aunque ambos utilizan servidores proxy, su función es diferente.
+
+### Forward Proxy
+
+El proxy representa al cliente y actúa como intermediario para acceder a servidores externos.
+
+```text
+Cliente
+   |
+   v
+Forward Proxy
+   |
+   v
+Internet
+   |
+   v
+Servidor
+```
+
+Usos habituales:
+
+- Control de navegación.
+- Filtrado de contenido.
+- Autenticación.
+- Ocultación de las direcciones de los clientes internos.
+- Caché de contenido.
+
+### Reverse Proxy
+
+El proxy representa a los servidores y recibe las peticiones de los clientes para dirigirlas a los backends correspondientes.
+
+```text
+Cliente
+   |
+   v
+Reverse Proxy
+   |
+   v
+Backend
+```
+
+Usos habituales:
+
+- Punto de entrada para las aplicaciones.
+- Terminación TLS.
+- Enrutamiento de peticiones.
+- Balanceo de carga.
+- Caché.
+- Funciones de seguridad.
+- Ocultación de los servidores backend.
+- Centralización de registros de acceso.
+
+## 22. Nginx y Reverse Proxy
+
+Nginx puede desempeñar funciones similares a Apache como servidor web y reverse proxy.
+
+Existen conceptos equivalentes entre ambas tecnologías, aunque no siempre tienen exactamente el mismo comportamiento o sintaxis.
+
+| Apache | Nginx | Función aproximada |
+|---|---|---|
+| `ProxyPass` | `proxy_pass` | Envío de peticiones al backend |
+| `ProxyPassReverse` | `proxy_redirect` | Modificación de determinadas cabeceras de redirección |
+| `VirtualHost` | `server` | Definición de servidores virtuales |
+
+Nginx puede utilizarse para:
+
+- Reverse proxy.
+- Servir contenido estático.
+- Terminación TLS.
+- Caché.
+- Balanceo de carga.
+- Enrutamiento de peticiones.
+
+Apache también ofrece muchas de estas funcionalidades.
+
+### Criterios para elegir Apache o Nginx
+
+No existe una regla universal que permita afirmar que Nginx siempre es mejor que Apache para actuar como proxy.
+
+La decisión depende de factores como:
+
+- Requisitos de la aplicación.
+- Volumen de tráfico.
+- Número de conexiones concurrentes.
+- Necesidades de caché.
+- Funcionalidades específicas.
+- Arquitectura existente.
+- Conocimientos del equipo.
+- Mantenimiento e integración con otros componentes.
+
+Como orientación inicial, Nginx es una opción muy interesante cuando necesitamos una capa frontal dedicada principalmente a reverse proxy. Apache puede resultar más apropiado cuando necesitamos funcionalidades específicas de su ecosistema o un servidor web con determinadas capacidades.
+
+Más adelante se realizarán prácticas comparativas para analizar distintos escenarios y justificar técnicamente la elección.
+
+## 23. Evolución prevista de la arquitectura
+
+El laboratorio actual dispone de una arquitectura funcional con Apache y Tomcat:
+
+```text
+Apache
+   |
+   v
+Tomcat
+   |
+   v
+Aplicación
+```
+
+### Integración con base de datos
+
+El siguiente paso será incorporar MySQL como backend de datos:
+
+```text
+Apache
+   |
+   v
+Tomcat
+   |
+   v
+Aplicación
+   |
+   v
+MySQL
+```
+
+### Separación de componentes
+
+Posteriormente se estudiará una arquitectura con diferentes máquinas virtuales:
+
+```text
+[Servidor Nginx]
+        |
+        v
+[Servidor Apache]
+        |
+        v
+[Servidor Tomcat]
+        |
+        v
+[Servidor MySQL]
+```
+
+### Arquitectura con balanceo de carga
+
+En una fase más avanzada se trabajará con varios servidores Tomcat detrás de una capa de entrada y balanceo:
+
+```text
+             Nginx / Load Balancer
+                       |
+             +---------+---------+
+             |         |         |
+             v         v         v
+          Tomcat 1  Tomcat 2  Tomcat 3
+             |         |         |
+             +---------+---------+
+                       |
+                       v
+                     MySQL
+```
+
+El objetivo es aprender no solo a instalar las tecnologías, sino también a decidir cuándo utilizarlas, cómo integrarlas y cómo diagnosticar problemas de comunicación entre las distintas capas.
+
+## Próximos bloques de trabajo
+
+Una vez consolidada la integración Apache + Tomcat, se continuará ampliando la infraestructura.
+
+### HTTPS y seguridad web
+
+```text
+HTTPS
+  |
+  v
+mod_ssl
+  |
+  v
+Certificados TLS
+  |
+  v
+Redirección HTTP -> HTTPS
+  |
+  v
+Terminación TLS
+  |
+  v
+Apache -> Tomcat
+```
+
+Se trabajará con certificados, configuración HTTPS, redirecciones y comunicación segura entre componentes.
+
+### Nginx
+
+Posteriormente se instalará y configurará Nginx para practicar:
+
+- Reverse proxy.
+- Integración con Tomcat.
+- Enrutamiento.
+- Balanceo de carga.
+- Comparación con Apache.
+
+### Consolidación y troubleshooting
+
+Apache y Tomcat volverán a utilizarse en posteriores prácticas para consolidar los conocimientos adquiridos mediante:
+
+- Nuevos despliegues de aplicaciones.
+- Diagnóstico de incidencias.
+- Simulacros de caída de servicios.
+- Problemas de conectividad entre capas.
+- Análisis de logs.
+- Comparación de arquitecturas.
+
+El objetivo es mantener los conocimientos mediante la práctica y desarrollar una visión global de la administración de infraestructura web y middleware.
