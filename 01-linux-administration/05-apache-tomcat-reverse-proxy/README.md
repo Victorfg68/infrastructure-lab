@@ -1134,3 +1134,812 @@ Apache y Tomcat volverán a utilizarse en posteriores prácticas para consolidar
 - Comparación de arquitecturas.
 
 El objetivo es mantener los conocimientos mediante la práctica y desarrollar una visión global de la administración de infraestructura web y middleware.
+
+## 24. Publicación del servidor en Internet
+
+Hasta este momento, el laboratorio funcionaba principalmente dentro de la red local.
+
+La arquitectura inicial era:
+
+```text
+Internet
+   |
+   v
+Router
+   |
+   v
+Rocky Linux
+   |
+   v
+Apache :80
+   |
+   v
+Tomcat :8080
+   |
+   v
+Aplicación
+```
+
+Para poder acceder al servidor desde Internet fue necesario configurar correctamente varios elementos:
+
+- La red de la máquina virtual.
+- La dirección IP privada del servidor.
+- La dirección IP pública del router.
+- Las reglas NAT y port forwarding.
+- El firewall del servidor.
+
+El objetivo fue publicar Apache y permitir que las peticiones externas llegasen hasta la aplicación desplegada en Tomcat, sin exponer directamente el puerto de Tomcat.
+
+## 25. VMware: NAT vs Bridged
+
+Inicialmente, la máquina virtual Rocky Linux utilizaba el modo **NAT** de VMware.
+
+En este modo, la arquitectura de red era:
+
+```text
+Internet
+   |
+   v
+Router
+   |
+   v
+Windows
+   |
+   v
+VMware NAT
+   |
+   v
+Rocky Linux
+```
+
+Rocky Linux tenía una dirección IP perteneciente a una red privada de VMware, diferente de la red LAN real.
+
+Ejemplo:
+
+```text
+Windows  -> 192.168.1.x
+Rocky   -> 192.168.204.x
+```
+
+Esto introduce una capa adicional de NAT entre la máquina virtual y la red local.
+
+### Cambio a modo Bridged
+
+Posteriormente se cambió la configuración de red de VMware a **Bridged**.
+
+En este modo, la máquina virtual se comporta como otro dispositivo conectado directamente a la red local:
+
+```text
+              Router
+                 |
+          +------+------+
+          |             |
+       Windows       Rocky Linux
+```
+
+Rocky Linux obtuvo una dirección IP perteneciente a la misma red LAN:
+
+```text
+IP Rocky: 192.168.1.131/24
+Gateway:  192.168.1.1
+```
+
+También se configuró una reserva DHCP en el router para que la máquina Rocky conserve esa dirección IP.
+
+### Ventajas del modo Bridged
+
+La arquitectura resulta más sencilla para publicar servicios:
+
+```text
+Internet
+   |
+   v
+Router
+   |
+   v
+192.168.1.131
+   |
+   v
+Rocky Linux
+```
+
+La máquina virtual pasa a ser un dispositivo más de la red local, lo que facilita la configuración de reglas de redirección de puertos en el router.
+
+## 26. IP pública y CG-NAT
+
+Para publicar un servidor desde Internet es necesario que el router disponga de una dirección IP pública accesible desde el exterior.
+
+Se comparó la dirección observada desde Internet:
+
+```bash
+curl -4 ifconfig.me
+```
+
+con la dirección WAN mostrada en la configuración del router.
+
+Inicialmente, la dirección WAN del router pertenecía al rango reservado para CG-NAT:
+
+```text
+100.64.0.0/10
+```
+
+La dirección pública observada desde Internet era diferente.
+
+Esto indicaba que existía otra capa NAT fuera de nuestra red:
+
+```text
+Servidor
+   |
+   v
+Router
+   |
+   v
+CG-NAT del operador
+   |
+   v
+Internet
+```
+
+En esta situación, configurar un port forwarding normal en el router no es suficiente, porque el tráfico entrante también tendría que atravesar el NAT del operador.
+
+### Desactivación de CG-NAT
+
+Posteriormente se solicitó al operador la desactivación de CG-NAT.
+
+Tras realizar el cambio, la dirección WAN del router pasó a coincidir con la dirección pública observada desde Internet:
+
+```text
+Router WAN = IP pública
+```
+
+De esta forma, el router pasó a poder recibir conexiones entrantes desde Internet y redirigirlas hacia los servicios de la red local.
+
+**Nota:** la dirección pública real se ha omitido de esta documentación.
+
+## 27. Port Forwarding / Virtual Server
+
+Para publicar Apache se configuró una regla de redirección de puertos en el router, dentro del apartado **NAT → Virtual Servers**.
+
+Configuración utilizada:
+
+| Parámetro | Valor |
+|---|---|
+| Interfaz WAN | `pppoe_20_0` |
+| Puerto externo | 80 TCP |
+| IP interna | `192.168.1.131` |
+| Puerto interno | 80 TCP |
+
+### Flujo de la conexión
+
+```text
+Internet
+   |
+   | TCP 80
+   v
+Router
+   |
+   | NAT / Port Forwarding
+   v
+192.168.1.131:80
+   |
+   v
+Apache
+```
+
+El router tenía habilitada una opción para permitir el acceso HTTP desde WAN a su propia interfaz de administración utilizando el puerto 80.
+
+Para poder utilizar ese puerto para Apache fue necesario desactivar el acceso HTTP WAN del propio router.
+
+Así, las conexiones entrantes al puerto 80 podían redirigirse al servidor Rocky Linux.
+
+## 28. Primera prueba desde Internet
+
+Se realizó una prueba utilizando un dispositivo conectado mediante datos móviles, evitando así que el acceso se produjera desde la propia red LAN.
+
+Se accedió a la dirección pública del router:
+
+```text
+http://<IP_PUBLICA>/
+```
+
+Apache respondió con el contenido:
+
+```text
+Bienvenido a WEB1
+```
+
+Esto permitió comprobar que toda la cadena de comunicación funcionaba correctamente:
+
+```text
+Internet
+   |
+   v
+IP pública
+   |
+   v
+Router
+   |
+   v
+NAT / Port Forwarding
+   |
+   v
+192.168.1.131:80
+   |
+   v
+Apache
+   |
+   v
+VirtualHost
+   |
+   v
+WEB1
+```
+
+Por tanto, Apache dejó de ser únicamente un servidor accesible desde la red local y pasó a estar realmente expuesto a Internet.
+
+## 29. Logs y tráfico real de Internet
+
+La petición externa apareció en el Access Log del VirtualHost:
+
+```text
+/var/log/httpd/web1_access.log
+```
+
+Ejemplo de registro:
+
+```text
+"GET / HTTP/1.1" 200
+```
+
+La dirección IP registrada correspondía al dispositivo externo desde el que se realizó la prueba.
+
+Esto permitió comprobar que la petición había llegado realmente hasta Apache y que el servidor había respondido correctamente.
+
+### Peticiones inesperadas
+
+También apareció una petición similar a:
+
+```text
+"\x16\x03\x01..."
+```
+
+que recibió una respuesta:
+
+```text
+400
+```
+
+Este patrón probablemente corresponde a un cliente intentando iniciar una conexión TLS/HTTPS contra un puerto que está atendiendo HTTP sin cifrar.
+
+Es un ejemplo de algo habitual en un servidor expuesto a Internet:
+
+> Un servidor público puede recibir tráfico que no necesariamente corresponde a usuarios legítimos.
+
+Por este motivo, es importante revisar los registros de acceso y error, identificar comportamientos inesperados y mantener los servicios correctamente protegidos.
+
+## 30. DNS y VirtualHosts
+
+Se repasó la diferencia entre el funcionamiento de DNS y la selección de VirtualHosts en Apache.
+
+### DNS
+
+DNS se encarga de resolver un nombre de dominio a una dirección IP:
+
+```text
+web.example.com
+       |
+       v
+   DNS
+       |
+       v
+   IP pública
+```
+
+DNS no decide qué aplicación debe recibir la petición.
+
+### Apache VirtualHost
+
+Una vez que la petición llega a Apache, el servidor puede utilizar información de la solicitud HTTP, como la cabecera `Host`, para seleccionar el VirtualHost correspondiente.
+
+Ejemplo:
+
+```text
+web1.example.com
+       |
+       v
+      DNS
+       |
+       v
+  IP pública
+       |
+       v
+     Apache
+       |
+       v
+Host: web1.example.com
+       |
+       v
+  VirtualHost web1
+```
+
+De esta forma, varios dominios pueden apuntar a una misma dirección IP pública y Apache puede servir contenidos diferentes según el nombre solicitado.
+
+## 31. Host header
+
+En HTTP/1.1, una petición incluye normalmente una cabecera `Host` que identifica el nombre de dominio solicitado.
+
+Ejemplo:
+
+```http
+GET / HTTP/1.1
+Host: web1.example.com
+```
+
+Apache utiliza esta información para determinar qué VirtualHost debe atender la petición.
+
+Por este motivo, fue posible realizar pruebas locales utilizando:
+
+```bash
+curl -H "Host: web1.local" http://127.0.0.1/
+```
+
+Y también:
+
+```bash
+curl -H "Host: web2.local" http://127.0.0.1/
+```
+
+Aunque ambas peticiones utilizan la misma dirección IP:
+
+```text
+127.0.0.1
+```
+
+Apache puede servir contenidos diferentes porque el valor de la cabecera `Host` es distinto.
+
+Esto permite probar múltiples VirtualHosts sin necesidad de disponer de dominios públicos ni modificar la configuración DNS.
+
+## 32. HTTP Host vs HTTPS SNI
+
+Se diferenciaron dos mecanismos relacionados con la identificación del nombre de dominio solicitado.
+
+### HTTP
+
+En HTTP, el nombre del servidor se transmite mediante la cabecera:
+
+```http
+Host: web.example.com
+```
+
+### HTTPS
+
+En HTTPS, antes de que pueda intercambiarse HTTP cifrado, durante el handshake TLS el cliente puede enviar el nombre del servidor mediante:
+
+**SNI (Server Name Indication)**.
+
+Secuencia simplificada:
+
+```text
+Cliente
+   |
+   | TCP
+   v
+Apache
+   |
+   | TLS ClientHello + SNI
+   v
+Apache selecciona certificado/configuración
+   |
+   v
+TLS establecido
+   |
+   v
+HTTP cifrado + Host
+```
+
+Por tanto:
+
+| Mecanismo | Momento | Función |
+|---|---|---|
+| SNI | Durante el handshake TLS | Permite identificar el hostname solicitado para seleccionar la configuración TLS y el certificado |
+| Host | Dentro de HTTP | Identifica el hostname de la petición HTTP |
+
+Normalmente ambos contienen el mismo hostname, pero técnicamente son mecanismos diferentes.
+
+SNI es especialmente importante cuando varios dominios HTTPS comparten una misma dirección IP y un mismo puerto.
+
+## 33. IPv4 vs IPv6 en el servidor
+
+Rocky Linux también dispone de conectividad IPv6.
+
+Durante las comprobaciones se identificaron direcciones de distintos tipos.
+
+Ejemplo de dirección IPv6 global:
+
+```text
+2a0c:5a82:9400:fc01:20c:29ff:fe1f:ec
+```
+
+Ejemplo de dirección link-local:
+
+```text
+fe80::20c:29ff:fe1f:ec
+```
+
+### Direcciones y rangos importantes
+
+| Dirección o rango | Significado |
+|---|---|
+| `127.0.0.1` | Localhost IPv4 |
+| `::1` | Localhost IPv6 |
+| `fe80::/10` | Direcciones IPv6 link-local |
+| `2a0c:...` | Ejemplo de dirección IPv6 global |
+
+A diferencia de IPv4, IPv6 no necesita NAT para que un dispositivo pueda disponer de una dirección global.
+
+Por este motivo, el firewall adquiere especial importancia para controlar qué servicios pueden recibir conexiones desde Internet.
+
+Se decidió **no publicar IPv6 del servidor por ahora**, manteniéndolo para aprendizaje y uso interno.
+
+## 34. Firewalld: exposición real del servidor
+
+Antes de endurecer la configuración del servidor se revisó el firewall mediante:
+
+```bash
+sudo firewall-cmd --get-active-zones
+```
+
+Y:
+
+```bash
+sudo firewall-cmd --list-all
+```
+
+La zona activa era `public`, asociada a la interfaz `ens160`.
+
+Configuración relevante:
+
+```text
+public
+  interfaces: ens160
+
+  services:
+    dhcpv6-client
+    http
+    https
+
+  rich rules:
+    SSH TCP/22 únicamente desde 192.168.1.0/24
+```
+
+También se consultó específicamente la configuración de la zona:
+
+```bash
+sudo firewall-cmd --zone=public --list-all
+```
+
+### Política de acceso resultante
+
+| Servicio | Puerto | Acceso |
+|---|---:|---|
+| HTTP | 80 TCP | Público |
+| HTTPS | 443 TCP | Público |
+| SSH | 22 TCP | Únicamente desde la LAN |
+| Tomcat | 8080 TCP | No permitido por firewalld |
+| Cockpit | 9090 TCP | No permitido |
+
+### Restringir SSH a la red local
+
+Se configuró una regla para permitir conexiones SSH únicamente desde la red `192.168.1.0/24`:
+
+```bash
+sudo firewall-cmd --permanent \
+  --add-rich-rule='rule family="ipv4" source address="192.168.1.0/24" port port="22" protocol="tcp" accept'
+```
+
+Después se eliminó el servicio SSH general de la zona:
+
+```bash
+sudo firewall-cmd --permanent --remove-service=ssh
+```
+
+Y se aplicaron los cambios:
+
+```bash
+sudo firewall-cmd --reload
+```
+
+De esta forma, SSH dejó de estar permitido de forma general en la zona pública y quedó restringido mediante la regla de origen.
+
+**Importante:** después de modificar el acceso SSH es necesario comprobar que se mantiene la conectividad desde la LAN antes de cerrar la sesión administrativa actual.
+
+## 35. Runtime vs Permanent en firewalld
+
+Se diferenció entre las dos configuraciones que gestiona firewalld:
+
+- Runtime: configuración que está activa actualmente.
+- Permanent: configuración persistente que se conserva después de reiniciar el servicio o el sistema.
+
+Los cambios realizados únicamente sobre la configuración runtime pueden desaparecer después de reiniciar.
+
+Para realizar cambios persistentes se utiliza:
+
+```bash
+firewall-cmd --permanent ...
+```
+
+Después se aplica la configuración mediante:
+
+```bash
+sudo firewall-cmd --reload
+```
+
+Conceptualmente:
+
+```text
+Configuración permanente
+          |
+          v
+        reload
+          |
+          v
+Configuración runtime
+          |
+          v
+    Firewall activo
+```
+
+Es importante distinguir ambas configuraciones para evitar que una regla aparentemente aplicada deje de funcionar después de reiniciar el servidor.
+
+## 36. Auditoría de servicios y puertos
+
+Antes de modificar servicios se realizó una auditoría de los puertos en escucha.
+
+Comando utilizado:
+
+```bash
+sudo ss -tulpn
+```
+
+Entre los resultados relevantes aparecieron:
+
+```text
+0.0.0.0:22
+[::]:22
+*:80
+*:8080
+[::ffff:127.0.0.1]:8005
+```
+
+### Interpretación
+
+| Puerto | Servicio o función |
+|---|---|
+| 22 | SSH |
+| 80 | Apache HTTP |
+| 8080 | Tomcat HTTP |
+| 8005 | Puerto de shutdown de Tomcat |
+
+También aparecieron:
+
+```text
+127.0.0.1:323
+::1:323
+```
+
+Estas direcciones corresponden a `chronyd`, el servicio de sincronización horaria basado en chrony.
+
+El puerto UDP 323 es el utilizado habitualmente por chrony para su servicio de control.
+
+Esta auditoría permitió identificar qué procesos estaban escuchando en el sistema y en qué direcciones.
+
+## 37. Tomcat está escuchando en 8080
+
+Durante la auditoría se comprobó que Tomcat estaba escuchando en:
+
+```text
+*:8080
+```
+
+Esto significa que el proceso está preparado para aceptar conexiones en todas las interfaces de red disponibles, no únicamente en localhost.
+
+Sin embargo, esto no significa necesariamente que Internet pueda acceder a Tomcat.
+
+Hay que distinguir entre el servicio y las reglas de filtrado:
+
+```text
+Tomcat
+   |
+   v
+Escucha en :8080
+   |
+   v
+firewalld
+   |
+   v
+¿Permite la conexión?
+```
+
+Actualmente, firewalld no permite públicamente el puerto 8080.
+
+Por tanto:
+
+```text
+Internet -> :8080 -> Bloqueado
+
+Apache -> localhost:8080 -> Permitido
+```
+
+Esto es un ejemplo de **defensa en profundidad**: aunque el servicio esté escuchando en todas las interfaces, el firewall limita quién puede establecer conexiones.
+
+### Mejora prevista
+
+Más adelante se puede mejorar todavía más esta arquitectura haciendo que Tomcat escuche únicamente en localhost.
+
+De esta forma, ni siquiera otros dispositivos de la red local podrían conectarse directamente al puerto 8080.
+
+La comunicación con Tomcat quedaría reservada al propio servidor Apache.
+
+## 38. Servicios activos
+
+También se revisaron los servicios que se encontraban en ejecución:
+
+```bash
+sudo systemctl --type=service --state=running
+```
+
+Entre los servicios identificados estaban:
+
+```text
+auditd
+chronyd
+crond
+dbus-broker
+firewalld
+httpd
+NetworkManager
+polkit
+rsyslog
+sshd
+systemd-journald
+systemd-logind
+systemd-udevd
+tomcat
+vmtoolsd
+vgauthd
+```
+
+### Concepto importante
+
+Que un servicio esté activo no significa que esté expuesto a Internet.
+
+Es necesario distinguir tres situaciones:
+
+```text
+Servicio activo
+      |
+      ≠
+      |
+Puerto escuchando
+      |
+      ≠
+      |
+Puerto accesible desde Internet
+```
+
+Por ejemplo:
+
+```text
+Tomcat activo
+   |
+   v
+Puerto 8080 escuchando
+   |
+   v
+firewalld bloquea 8080
+   |
+   v
+No está públicamente accesible
+```
+
+Por eso, una auditoría de seguridad debe realizarse por capas y no limitarse a comprobar qué servicios están en ejecución.
+
+## 39. systemctl vs ss
+
+Se repasó la diferencia entre dos herramientas utilizadas habitualmente durante el diagnóstico de servicios.
+
+### ¿Está funcionando el servicio?
+
+Para comprobar el estado de Tomcat:
+
+```bash
+systemctl status tomcat
+```
+
+Puede devolver un estado como:
+
+```text
+active (running)
+```
+
+### ¿Está escuchando algún proceso en un puerto?
+
+Para comprobar los puertos TCP en escucha:
+
+```bash
+sudo ss -lntp
+```
+
+Por ejemplo:
+
+```bash
+sudo ss -lntp | grep 8080
+```
+
+Puede mostrar que existe un proceso escuchando en:
+
+```text
+*:8080
+```
+
+Ambas comprobaciones responden a preguntas diferentes:
+
+- `systemctl`: permite comprobar el estado del servicio gestionado por systemd.
+- `ss`: permite comprobar los sockets y puertos abiertos por los procesos.
+
+Para determinar si el servicio también es accesible desde Internet hay que añadir otras comprobaciones:
+
+- Reglas de firewalld.
+- Configuración NAT y port forwarding del router.
+- Dirección y ruta de red.
+- Posibles restricciones del operador.
+
+## 40. Arquitectura actual del laboratorio
+
+Tras las prácticas de publicación y auditoría, la arquitectura del laboratorio queda de la siguiente manera:
+
+```text
+                       INTERNET
+                           |
+                           | TCP 80
+                           v
+                    +-------------+
+                    |   Router    |
+                    | NAT / WAN   |
+                    +------+------+
+                           |
+                           |
+                     192.168.1.131
+                           |
+                           v
+                  +-----------------+
+                  |   Rocky Linux   |
+                  |                 |
+                  |    Firewall     |
+                  |        |        |
+                  |        v        |
+                  |    Apache :80   |
+                  |        |        |
+                  |        | Proxy  |
+                  |        v        |
+                  |   Tomcat :8080  |
+                  |        |        |
+                  |        v        |
+                  |   empresa-web   |
+                  +-----------------+
+```
+
+### Estado de exposición de los servicios
+
+- Apache está publicado mediante el puerto 80 del router.
+- Las peticiones externas llegan a Apache a través de la IP pública y la dirección privada del servidor.
+- Tomcat continúa funcionando como backend de Apache.
+- El puerto 8080 no está permitido por firewalld para conexiones externas.
+- SSH está restringido a la red local.
+- IPv6 no se ha publicado externamente.
+
+Por tanto, **el punto de entrada público de la arquitectura es Apache**, mientras que Tomcat permanece detrás del reverse proxy.
+
+Esta práctica permitió pasar de un servidor web accesible únicamente desde la red local a una infraestructura realmente publicada en Internet, incorporando además conceptos de NAT, DNS, VirtualHosts, IPv4/IPv6, firewalld y auditoría de servicios.
+
+El siguiente objetivo será reforzar la seguridad de la publicación mediante HTTPS, certificados TLS, redirección HTTP → HTTPS y revisión de la configuración de Apache y Tomcat.
